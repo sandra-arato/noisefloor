@@ -12,3 +12,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Repo scaffold: TypeScript package `@sandra-arato/noisefloor` with a `noisefloor` CLI entry (`--help`, `--version`).
 - MIT licence and this changelog.
 - GitHub Actions CI running typecheck, lint, test and build on Node 22.
+- Stats core: `summarize` and `compare` return the noise band, a `real` / `noise` / `worse` verdict and a next step.
