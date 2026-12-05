@@ -55,6 +55,33 @@ describe("parseRunRecord", () => {
     expect(() => parseRunRecord(record([r("a", 0, Infinity)]))).toThrow(/results\[0\]\.score: /);
   });
 
+  it("still parses an old record with none of the token or costSource fields", () => {
+    const old = JSON.stringify(record([r("a", 0, 1, { costUsd: 0.01 })]));
+    const parsed = parseRunRecord(old);
+    expect(parsed.costSource).toBeUndefined();
+    expect(parsed.results[0]?.inputTokens).toBeUndefined();
+    expect(parsed.results[0]?.outputTokens).toBeUndefined();
+  });
+
+  it("accepts token counts on results and keeps them", () => {
+    const rec = record([r("a", 0, 1, { inputTokens: 1200, outputTokens: 0 })]);
+    expect(parseRunRecord(rec)).toEqual(rec);
+  });
+
+  it("rejects negative or fractional token counts, with the path", () => {
+    expect(() => parseRunRecord(record([r("a", 0, 1, { inputTokens: -1 })]))).toThrow(/results\[0\]\.inputTokens: /);
+    expect(() => parseRunRecord(record([r("a", 0, 1, { outputTokens: -1 })]))).toThrow(/results\[0\]\.outputTokens: /);
+    expect(() => parseRunRecord(record([r("a", 0, 1, { inputTokens: 1.5 })]))).toThrow(/results\[0\]\.inputTokens: /);
+    expect(() => parseRunRecord(record([r("a", 0, 1, { outputTokens: 0.5 })]))).toThrow(/results\[0\]\.outputTokens: /);
+    expect(() => parseRunRecord(record([r("a", 0, 1, { inputTokens: Infinity })]))).toThrow(/results\[0\]\.inputTokens: /);
+  });
+
+  it("accepts costSource config or gateway and rejects anything else", () => {
+    expect(parseRunRecord(record([], { costSource: "config" })).costSource).toBe("config");
+    expect(parseRunRecord(record([], { costSource: "gateway" })).costSource).toBe("gateway");
+    expect(() => parseRunRecord({ ...record([]), costSource: "estimate" })).toThrow(/costSource: /);
+  });
+
   it("checks the ID shapes", () => {
     expect(() => parseRunRecord({ ...full, configId: "abc" })).toThrow(/configId: /);
     expect(() => parseRunRecord({ ...full, casesId: "cfg_0123456789ab" })).toThrow(/casesId: /);
