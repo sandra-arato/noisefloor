@@ -107,15 +107,21 @@ export function compare(
     k,
     higherIsBetter,
     verdict,
-    next: nextStep(verdict, baseline, candidate, diff, k),
+    next: nextStep(verdict, baseline, candidate, diff, gain, k),
   };
 }
 
+// Next step for a verdict. Rule for `noise`: extra runs can only help a candidate
+// that leans the right way. If gain <= 0 (equal, or leaning worse, whichever way
+// "better" points) more runs can only confirm "worse" or "noise", and neither
+// ships the change, so say stop and keep the baseline. If gain > 0, estimate the
+// runs needed to resolve it, and stop only when that is above MAX_RUNS_PER_ARM.
 function nextStep(
   verdict: Verdict,
   baseline: Summary,
   candidate: Summary,
   diff: number,
+  gain: number,
   k: number,
 ): NextStep {
   if (verdict === "real") {
@@ -131,10 +137,10 @@ function nextStep(
     };
   }
 
-  if (diff === 0) {
+  if (gain <= 0) {
     return {
       action: "stop",
-      text: "The arms have identical means, so more runs will not show a gain: stop and keep the baseline.",
+      text: "The change did not beat the baseline, so more runs cannot ship it: stop and keep the baseline.",
     };
   }
 
