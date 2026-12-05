@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { casesId, configId, repeatScores, runRecordSchema, type Case, type Config } from "../../src/formats/index.js";
-import { CostUnknownError, exactMatch, runCases, RunnerError, type ModelCaller, type ModelRequest } from "../../src/runner/index.js";
+import {
+  CostUnknownError,
+  createVercelCaller,
+  exactMatch,
+  PricingNeededError,
+  runCases,
+  RunnerError,
+  type ModelCaller,
+  type ModelRequest,
+} from "../../src/runner/index.js";
 
 const config: Config = { schemaVersion: 1, model: "test/model", system: "Answer briefly.", params: { temperature: 0, seed: 7 } };
 const mkCases = (n: number): Case[] => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, input: `q${i}`, expected: `a${i}` }));
@@ -8,13 +17,13 @@ const mkCases = (n: number): Case[] => Array.from({ length: n }, (_, i) => ({ id
 /** A fake caller that answers every case correctly and records what it was asked. */
 function fake(cost: number | ((call: number) => number) = 0.25, fail: (call: number) => string | Error | undefined = () => undefined) {
   const requests: ModelRequest[] = [];
-  const caller: ModelCaller = async (req) => {
+  const caller: ModelCaller = Object.assign(async (req: ModelRequest) => {
     requests.push(req);
     const n = requests.length;
     const failure = fail(n);
     if (failure) throw typeof failure === "string" ? new Error(failure) : failure;
     return { text: ` A${req.input.slice(1)} `, costUsd: typeof cost === "function" ? cost(n) : cost, latencyMs: 10 + n };
-  };
+  }, { reportsCost: true });
   return { caller, requests };
 }
 
@@ -44,6 +53,7 @@ describe("runCases: a complete run", () => {
       stoppedEarly: false,
     });
     expect(rec.results).toHaveLength(6);
+    expect(rec.costSource).toBe("gateway");
     expect(rec.results[0]).toEqual({ caseId: "c0", repeat: 0, score: 1, costUsd: 0.25, latencyMs: 11 });
     expect(runRecordSchema.safeParse(rec).success).toBe(true);
     expect(repeatScores(rec)).toEqual([1, 1, 1]);
@@ -57,7 +67,7 @@ describe("runCases: a complete run", () => {
   });
 
   it("scores wrong answers 0", async () => {
-    const caller: ModelCaller = async () => ({ text: "nope", costUsd: 0.1, latencyMs: 1 });
+    const caller: ModelCaller = Object.assign(async () => ({ text: "nope", costUsd: 0.1, latencyMs: 1 }), { reportsCost: true });
     const rec = await runCases({ config, cases: mkCases(2), repeats: 2, maxUsd: 10 }, deps(caller));
     expect(repeatScores(rec)).toEqual([0, 0]);
   });
@@ -238,5 +248,136 @@ describe("runCases: validation, before any call", () => {
   it("rejects duplicate case IDs and empty cases", async () => {
     await bad({ cases: [...mkCases(1), ...mkCases(1)] }, /duplicate case IDs: "c0"/);
     await bad({ cases: [] }, /no cases/);
+  });
+});
+
+/** A token-only caller: no gateway cost, just usage. `reportsCost` says nothing, like Vertex or Bedrock. */
+function tokenOnly(usage: (call: number) => { inputTokens: number; outputTokens: number } | undefined, extra: Partial<ModelCaller> = {}) {
+  const requests: ModelRequest[] = [];
+  const caller: ModelCaller = Object.assign(
+    async (req: ModelRequest) => {
+      requests.push(req);
+      const u = usage(requests.length);
+      return { text: ` A${req.input.slice(1)} `, latencyMs: 5, ...(u ? { usage: u } : {}) };
+    },
+    extra,
+  );
+  return { caller, requests };
+}
+
+// Hand-checked: 125000 in x $1/M = 0.125, 125000 out x $2/M = 0.25, so 0.375 per call (binary-exact).
+const priced: Config = { ...config, pricing: { inputPerMTok: 1, outputPerMTok: 2 } };
+const usage = { inputTokens: 125_000, outputTokens: 125_000 };
+
+describe("runCases: cost resolution (config pricing > gateway cost > pricing needed)", () => {
+  it("with pricing, costs a call from its tokens, writes token counts and costSource config", async () => {
+    const { caller } = tokenOnly(() => usage);
+    const rec = await runCases({ config: priced, cases: mkCases(2), repeats: 2, maxUsd: 10 }, deps(caller));
+    expect(rec.costSource).toBe("config");
+    expect(rec.costUsd).toBe(1.5); // 4 calls x 0.375
+    expect(rec.results[0]).toEqual({ caseId: "c0", repeat: 0, score: 1, costUsd: 0.375, inputTokens: 125_000, outputTokens: 125_000, latencyMs: 5 });
+    expect(runRecordSchema.safeParse(rec).success).toBe(true);
+  });
+
+  it("with pricing, overrides a cost the gateway reported", async () => {
+    const caller: ModelCaller = Object.assign(
+      async (req: ModelRequest) => ({ text: ` A${req.input.slice(1)} `, costUsd: 99, latencyMs: 1, usage }),
+      { reportsCost: true },
+    );
+    const rec = await runCases({ config: priced, cases: mkCases(2), repeats: 2, maxUsd: 10 }, deps(caller));
+    expect(rec.costSource).toBe("config");
+    expect(rec.costUsd).toBe(1.5);
+    expect(rec.results.every((r) => r.costUsd === 0.375)).toBe(true);
+  });
+
+  it("with pricing, aborts when a response has no usage, even if the gateway reported a cost", async () => {
+    const caller: ModelCaller = Object.assign(async () => ({ text: "A0", costUsd: 0.1, latencyMs: 1 }), { reportsCost: true });
+    const run = runCases({ config: priced, cases: mkCases(2), repeats: 2, maxUsd: 10 }, deps(caller));
+    await expect(run).rejects.toThrow(/billed but its cost is unknown.*no usable token counts/);
+    await expect(run).rejects.toBeInstanceOf(RunnerError);
+  });
+
+  it("with pricing, aborts on a later call that has no usage", async () => {
+    const { caller, requests } = tokenOnly((n) => (n === 3 ? undefined : usage));
+    await expect(runCases({ config: priced, cases: mkCases(2), repeats: 2, maxUsd: 10 }, deps(caller))).rejects.toThrow(/cost is unknown/);
+    expect(requests).toHaveLength(3);
+  });
+
+  it("with pricing, enforces the cap on the token cost: 0.375 per call, maxUsd 1.125 allows exactly 3 calls", async () => {
+    const { caller, requests } = tokenOnly(() => usage);
+    const rec = await runCases({ config: priced, cases: mkCases(2), repeats: 3, maxUsd: 1.125 }, deps(caller));
+    expect(requests).toHaveLength(3); // spent 1.125, reserve 0.375: the 4th would reach 1.5
+    expect(rec.costUsd).toBe(1.125);
+    expect(rec.stoppedEarly).toBe(true);
+    expect(rec.results).toHaveLength(2); // only repeat 0 finished; the partial repeat 1 is dropped
+  });
+
+  it("with pricing, counts the reserve for a failed call, as without pricing", async () => {
+    const { caller, requests } = tokenOnly(() => usage);
+    const failing: ModelCaller = Object.assign(async (req: ModelRequest) => {
+      if (requests.length === 1) {
+        requests.push(req);
+        throw new Error("boom");
+      }
+      return caller(req);
+    }, {});
+    const rec = await runCases({ config: priced, cases: mkCases(2), repeats: 2, maxUsd: 1.5 }, deps(failing));
+    expect(rec.costUsd).toBe(1.5); // 3 calls x 0.375, plus 0.375 estimated for the failed one
+    expect(rec.results[1]).toEqual({ caseId: "c1", repeat: 0, score: 0, error: "boom" });
+  });
+
+  it("without pricing and a caller that reports cost, uses the gateway cost and writes token counts when given", async () => {
+    const caller: ModelCaller = Object.assign(
+      async (req: ModelRequest) => ({ text: ` A${req.input.slice(1)} `, costUsd: 0.25, latencyMs: 1, usage: { inputTokens: 10, outputTokens: 2 } }),
+      { reportsCost: true },
+    );
+    const rec = await runCases({ config, cases: mkCases(1), repeats: 2, maxUsd: 10 }, deps(caller));
+    expect(rec.costSource).toBe("gateway");
+    expect(rec.costUsd).toBe(0.5);
+    expect(rec.results[0]).toMatchObject({ costUsd: 0.25, inputTokens: 10, outputTokens: 2 });
+  });
+
+  it("without pricing, a response with no cost aborts and never counts as 0", async () => {
+    const caller: ModelCaller = Object.assign(async () => ({ text: "A0", latencyMs: 1, usage }), { reportsCost: true });
+    await expect(runCases({ config, cases: mkCases(1), repeats: 2, maxUsd: 10 }, deps(caller))).rejects.toThrow(
+      /cost is unknown.*invalid cost \(undefined\)/,
+    );
+  });
+
+  it("without pricing and a caller that says nothing about cost, throws PricingNeededError with zero calls", async () => {
+    const { caller, requests } = tokenOnly(() => usage);
+    const bare: Config = { schemaVersion: 1, model: "anthropic.claude-x-v1:0", system: "s", gateway: "bedrock" };
+    const run = runCases({ config: bare, cases: mkCases(2), repeats: 2, maxUsd: 10 }, deps(caller));
+    await expect(run).rejects.toBeInstanceOf(PricingNeededError);
+    await expect(run).rejects.toBeInstanceOf(RunnerError);
+    await expect(run).rejects.toMatchObject({ gateway: "bedrock", model: "anthropic.claude-x-v1:0" });
+    await expect(run).rejects.toThrow(/"bedrock".*"anthropic\.claude-x-v1:0".*"pricing": \{ "inputPerMTok": .*"outputPerMTok": .*\}.*confirm them with the user/s);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("names the default gateway (vercel) when the config has none, and treats reportsCost: false like silence", async () => {
+    const { caller, requests } = tokenOnly(() => usage, { reportsCost: false });
+    await expect(runCases({ config, cases: mkCases(2), repeats: 2, maxUsd: 10 }, deps(caller))).rejects.toMatchObject({
+      name: "PricingNeededError",
+      gateway: "vercel",
+      model: "test/model",
+    });
+    expect(requests).toHaveLength(0);
+  });
+
+  it("createVercelCaller reports cost: NF-21's call shape runs without pricing", async () => {
+    const sdk = {
+      generateText: async () => ({ text: "A0", providerMetadata: { gateway: { generationId: "gen-1" } }, usage: { inputTokens: 3, outputTokens: 1 } }),
+      getGenerationInfo: async () => ({ totalCost: 0.25 }),
+    };
+    const caller = createVercelCaller(sdk, { AI_GATEWAY_API_KEY: "k" });
+    expect(caller.reportsCost).toBe(true);
+    const rec = await runCases(
+      { config, cases: mkCases(1), repeats: 2, maxUsd: 10 },
+      { caller, scorer: exactMatch, now: () => new Date(times[0] as string), newId: () => "run-fixed" },
+    );
+    expect(rec.costSource).toBe("gateway");
+    expect(rec.costUsd).toBe(0.5);
+    expect(rec.results[0]).toMatchObject({ inputTokens: 3, outputTokens: 1 });
   });
 });
