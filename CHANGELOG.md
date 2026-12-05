@@ -16,3 +16,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Formats: zod schemas and pure parsers for the versioned config (with a content-derived `configId`), the JSONL cases file and the run record, plus `repeatScores` to feed `compare()`.
 - Formats: `gateway` on the config (`vercel` by default, counts toward the config ID, model ID check per gateway), an optional `pricing` override, token counts on run results and `costSource` on run records. Config IDs change with this release.
 - Runner core: `runCases` calls the model once per case per repeat through AI Gateway, scores with `exactMatch`, enforces the required `maxUsd` cap and returns a validated run record.
+- CLI: `noisefloor baseline` and `noisefloor compare` run the cases, write run records and print the verdict, noise band and next step (`--json` for agents).
