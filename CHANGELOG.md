@@ -1,0 +1,14 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Repo scaffold: TypeScript package `@sandra-arato/noisefloor` with a `noisefloor` CLI entry (`--help`, `--version`).
+- MIT licence and this changelog.
+- GitHub Actions CI running typecheck, lint, test and build on Node 22.
