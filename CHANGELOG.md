@@ -13,3 +13,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MIT licence and this changelog.
 - GitHub Actions CI running typecheck, lint, test and build on Node 22.
 - Stats core: `summarize` and `compare` return the noise band, a `real` / `noise` / `worse` verdict and a next step.
+- Formats: zod schemas and pure parsers for the versioned config (with a content-derived `configId`), the JSONL cases file and the run record, plus `repeatScores` to feed `compare()`.
