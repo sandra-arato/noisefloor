@@ -5,6 +5,7 @@ import { z } from "zod";
 import { describeIssues, FormatError, parseJsonObjectText, schemaVersionField } from "./common.js";
 
 const usd = z.number().min(0);
+const tokenCount = z.number().int().min(0);
 const isoTime = z.iso.datetime({ offset: true });
 
 export const runResultSchema = z.strictObject({
@@ -13,6 +14,9 @@ export const runResultSchema = z.strictObject({
   repeat: z.number().int().min(0),
   score: z.number(),
   costUsd: usd.optional(),
+  /** Token counts as the gateway reported them, so cost can be recomputed and audited. */
+  inputTokens: tokenCount.optional(),
+  outputTokens: tokenCount.optional(),
   latencyMs: z.number().min(0).optional(),
   /** Set by the runner when the call failed. The score is whatever the runner assigned. */
   error: z.string().optional(),
@@ -31,6 +35,8 @@ export const runRecordSchema = z
     /** The cost cap this run was given. */
     maxUsd: usd,
     costUsd: usd,
+    /** Where the costs came from: the config's pricing override, or what the gateway reported. */
+    costSource: z.enum(["config", "gateway"]).optional(),
     /** True when the maxUsd cap cut the run short. */
     stoppedEarly: z.boolean(),
     results: z.array(runResultSchema),
