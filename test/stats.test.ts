@@ -147,6 +147,33 @@ describe("next step for noise", () => {
     expect(c.next.runsPerArm).toBeGreaterThan(12);
   });
 
+  it("says stop and keep the baseline when noise leans worse (higherIsBetter: true)", () => {
+    const c = compare(B, A);
+    expect(c.verdict).toBe("noise");
+    expect(c.diff).toBeLessThan(0);
+    expect(c.next.action).toBe("stop");
+    expect(c.next.runsPerArm).toBeUndefined();
+    expect(c.next.text).toContain("keep the baseline");
+  });
+
+  it("says stop when noise leans worse for cost or latency (higherIsBetter: false)", () => {
+    // Candidate is slightly more expensive: raw diff > 0 but gain < 0.
+    const c = compare(A, B, { higherIsBetter: false });
+    expect(c.verdict).toBe("noise");
+    expect(c.diff).toBeGreaterThan(0);
+    expect(c.next.action).toBe("stop");
+    expect(c.next.runsPerArm).toBeUndefined();
+  });
+
+  it("keeps asking for more runs when noise leans better for cost or latency (higherIsBetter: false)", () => {
+    // Candidate is slightly cheaper: raw diff < 0 but gain > 0.
+    const c = compare(B, A, { higherIsBetter: false });
+    expect(c.verdict).toBe("noise");
+    expect(c.diff).toBeLessThan(0);
+    expect(c.next.action).toBe("more_runs");
+    expect(c.next.runsPerArm).toBe(9);
+  });
+
   it("says stop when the estimate is above the cap", () => {
     const c = compare([0, 1, 0, 1], [0.01, 1.01, 0.01, 1.01]);
     expect(c.verdict).toBe("noise");
