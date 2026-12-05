@@ -54,6 +54,18 @@ export class RunnerError extends Error {
   override name = "RunnerError";
 }
 
+/**
+ * Thrown by a caller when the model answered, so the call was billed, but what it cost is
+ * unknown. runCases aborts on it, because the cap cannot be enforced without the cost.
+ * Any other error from a caller means the call failed.
+ */
+export class CostUnknownError extends Error {
+  override name = "CostUnknownError";
+}
+
+/** This many failed calls in a row abort the run: likely rate limiting or an outage. */
+const MAX_FAILURES_IN_A_ROW = 3;
+
 export async function runCases(options: RunOptions, deps: RunDeps): Promise<RunRecord> {
   const { config, cases, repeats, maxUsd } = options;
   validate(options);
@@ -65,6 +77,7 @@ export async function runCases(options: RunOptions, deps: RunDeps): Promise<RunR
   let reserve = 0;
   let stoppedEarly = false;
   let calls = 0;
+  let failuresInARow = 0;
 
   // Repeat-major: all cases for repeat 0, then repeat 1, and so on, one call at a time.
   outer: for (let repeat = 0; repeat < repeats; repeat++) {
@@ -87,15 +100,32 @@ export async function runCases(options: RunOptions, deps: RunDeps): Promise<RunR
           params: config.params ?? {},
         });
         if (!Number.isFinite(res.costUsd) || res.costUsd < 0) {
-          throw new Error(`the model caller reported an invalid cost (${String(res.costUsd)}), so the cap cannot be enforced`);
+          throw new CostUnknownError(`the model caller reported an invalid cost (${String(res.costUsd)})`);
         }
       } catch (e) {
+        // The answer came back but its price is unknown: it was billed, so the cap cannot be
+        // enforced from here on. Abort at any call, never score it and carry on.
+        if (e instanceof CostUnknownError) {
+          throw new RunnerError(`Run aborted: a call may have been billed but its cost is unknown, so the cap cannot be enforced: ${messageOf(e)}`);
+        }
         // Fail fast: a broken setup would otherwise burn budget on 0 scores.
         if (calls === 1) throw new RunnerError(`The first call failed, so the run was aborted: ${messageOf(e)}`);
-        // A failed call reports no cost: it counts as 0 spend and adds no new reserve.
+        // With no retries, a burst of 429s or an outage would fill an arm with 0 scores and
+        // fake a "worse" verdict, so a streak of failures aborts instead.
+        if (++failuresInARow >= MAX_FAILURES_IN_A_ROW) {
+          throw new RunnerError(
+            `${failuresInARow} calls failed in a row (last error: ${messageOf(e)}): likely rate limiting or an outage. Re-run later.`,
+          );
+        }
+        // A failed call may still have been billed and reports no cost, so count the current
+        // reserve (the most expensive call so far) as spent: a cautious estimate, so costUsd
+        // can include estimated spend. It adds no new reserve, and since the check above
+        // kept spent + reserve within the cap, spent stays within it too.
+        spent += reserve;
         thisRepeat.push({ caseId: c.id, repeat, score: 0, error: messageOf(e) });
         continue;
       }
+      failuresInARow = 0;
 
       spent += res.costUsd;
       reserve = Math.max(reserve, res.costUsd);

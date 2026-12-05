@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createVercelCaller, type VercelSdk } from "../../../src/runner/index.js";
+import { CostUnknownError, createVercelCaller, type VercelSdk } from "../../../src/runner/index.js";
 
 const KEY = "gw_secret_key_123";
 const env = { AI_GATEWAY_API_KEY: KEY };
@@ -51,12 +51,31 @@ describe("createVercelCaller", () => {
 
   it("throws when the response has no generation ID", async () => {
     const { sdk } = fakeSdk({ generateText: async () => ({ text: "hi" }) });
-    await expect(createVercelCaller(sdk, env)(req)).rejects.toThrow(/did not return a generation ID.*cost.*unknown/);
+    const run = createVercelCaller(sdk, env)(req);
+    await expect(run).rejects.toThrow(/did not return a generation ID.*cost.*unknown/);
+    await expect(run).rejects.toBeInstanceOf(CostUnknownError);
   });
 
   it.each([undefined, null, "0.01", Number.NaN, -1])("throws when the reported cost is %s, never assumes 0", async (totalCost) => {
     const { sdk } = fakeSdk({ getGenerationInfo: async () => ({ totalCost }) });
-    await expect(createVercelCaller(sdk, env)(req)).rejects.toThrow(/did not report a cost/);
+    const run = createVercelCaller(sdk, env)(req);
+    await expect(run).rejects.toThrow(/did not report a cost/);
+    await expect(run).rejects.toBeInstanceOf(CostUnknownError);
+  });
+
+  it("throws CostUnknownError, scrubbed, when the generation lookup fails after the model answered", async () => {
+    const { sdk } = fakeSdk({
+      getGenerationInfo: async () => {
+        throw new Error(`lookup 500 for ${KEY}`);
+      },
+    });
+    const err = await createVercelCaller(sdk, env)(req).then(
+      () => new Error("did not throw"),
+      (e: Error) => e,
+    );
+    expect(err).toBeInstanceOf(CostUnknownError);
+    expect(err.message).toContain("lookup 500");
+    expect(err.message).not.toContain(KEY);
   });
 
   it("keeps the key and auth headers out of error messages", async () => {
@@ -69,6 +88,7 @@ describe("createVercelCaller", () => {
       () => new Error("did not throw"),
       (e: Error) => e,
     );
+    expect(err).not.toBeInstanceOf(CostUnknownError); // the model never answered: a plain failure
     expect(err.message).toContain("401");
     expect(err.message).not.toContain(KEY);
     expect(err.cause).toBeUndefined();

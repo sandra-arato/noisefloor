@@ -1,18 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { casesId, configId, repeatScores, runRecordSchema, type Case, type Config } from "../../src/formats/index.js";
-import { exactMatch, runCases, RunnerError, type ModelCaller, type ModelRequest } from "../../src/runner/index.js";
+import { CostUnknownError, exactMatch, runCases, RunnerError, type ModelCaller, type ModelRequest } from "../../src/runner/index.js";
 
 const config: Config = { schemaVersion: 1, model: "test/model", system: "Answer briefly.", params: { temperature: 0, seed: 7 } };
 const mkCases = (n: number): Case[] => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, input: `q${i}`, expected: `a${i}` }));
 
 /** A fake caller that answers every case correctly and records what it was asked. */
-function fake(cost: number | ((call: number) => number) = 0.25, fail: (call: number) => string | undefined = () => undefined) {
+function fake(cost: number | ((call: number) => number) = 0.25, fail: (call: number) => string | Error | undefined = () => undefined) {
   const requests: ModelRequest[] = [];
   const caller: ModelCaller = async (req) => {
     requests.push(req);
     const n = requests.length;
     const failure = fail(n);
-    if (failure) throw new Error(failure);
+    if (failure) throw typeof failure === "string" ? new Error(failure) : failure;
     return { text: ` A${req.input.slice(1)} `, costUsd: typeof cost === "function" ? cost(n) : cost, latencyMs: 10 + n };
   };
   return { caller, requests };
@@ -146,33 +146,65 @@ describe("runCases: errors", () => {
   it("aborts when the first call reports an invalid cost", async () => {
     const { caller } = fake(Number.NaN);
     await expect(runCases({ config, cases: mkCases(2), repeats: 2, maxUsd: 10 }, deps(caller))).rejects.toThrow(
-      /first call failed.*invalid cost/,
+      /cost is unknown.*invalid cost/,
     );
   });
 
-  it("records a later failure as an error result with score 0, no cost, and carries on", async () => {
+  it("aborts on a later call whose cost is unknown, since that call was billed", async () => {
+    const { caller, requests } = fake(0.25, (n) => (n === 3 ? new CostUnknownError("no generation ID") : undefined));
+    const run = runCases({ config, cases: mkCases(2), repeats: 2, maxUsd: 10 }, deps(caller));
+    await expect(run).rejects.toThrow(/billed but its cost is unknown.*no generation ID/);
+    await expect(run).rejects.toBeInstanceOf(RunnerError);
+    expect(requests).toHaveLength(3);
+  });
+
+  it("aborts on a later call that reports an invalid cost", async () => {
+    const { caller } = fake((n) => (n === 2 ? -1 : 0.25));
+    await expect(runCases({ config, cases: mkCases(2), repeats: 2, maxUsd: 10 }, deps(caller))).rejects.toThrow(
+      /cost is unknown.*invalid cost \(-1\)/,
+    );
+  });
+
+  it("records an isolated later failure as an error result with score 0 and carries on", async () => {
     const { caller, requests } = fake(0.25, (n) => (n === 3 ? "rate limited" : undefined));
     const rec = await runCases({ config, cases: mkCases(2), repeats: 2, maxUsd: 10 }, deps(caller));
     expect(requests).toHaveLength(4);
     expect(rec.results[2]).toEqual({ caseId: "c0", repeat: 1, score: 0, error: "rate limited" });
-    expect(rec.costUsd).toBe(0.75); // the failed call reported no cost, so it adds none
+    expect(rec.costUsd).toBe(1); // 3 reported calls (0.75) plus 0.25 estimated for the failed one
     expect(repeatScores(rec)).toEqual([1, 0.5]);
   });
 
-  it("counts a failed call as 0 spend and adds no reserve", async () => {
-    // Call 2 fails. Spend stays 0.25 and reserve 0.25, so call 3 (0.5 <= 0.5) runs and call 4 does not.
+  it("counts a failed call's estimated cost (the current reserve) toward the cap, so the run stops earlier than at $0", async () => {
+    // 0.25 per call, maxUsd 0.75, call 2 fails. At $0 the run would make all 4 calls (the
+    // 4th checks 0.5 + 0.25 <= 0.75). With 0.25 estimated for call 2, call 4 would pass 0.75.
     const { caller, requests } = fake(0.25, (n) => (n === 2 ? "boom" : undefined));
-    const rec = await runCases({ config, cases: mkCases(2), repeats: 2, maxUsd: 0.5 }, deps(caller));
+    const rec = await runCases({ config, cases: mkCases(2), repeats: 2, maxUsd: 0.75 }, deps(caller));
     expect(requests).toHaveLength(3);
-    expect(rec.costUsd).toBe(0.5);
+    expect(rec.costUsd).toBe(0.75);
+    expect(rec.costUsd).toBeLessThanOrEqual(0.75);
     expect(rec.stoppedEarly).toBe(true);
+    expect(rec.results).toHaveLength(2); // repeat 0 only: the partial repeat 1 is dropped
+    expect(rec.results[1]).toEqual({ caseId: "c1", repeat: 0, score: 0, error: "boom" });
   });
 
-  it("records an invalid cost on a later call as an error and does not count it", async () => {
-    const { caller } = fake((n) => (n === 2 ? -1 : 0.25));
-    const rec = await runCases({ config, cases: mkCases(2), repeats: 2, maxUsd: 10 }, deps(caller));
-    expect(rec.results[1]?.error).toMatch(/invalid cost/);
-    expect(rec.costUsd).toBe(0.75);
+  it("aborts after 3 failed calls in a row, naming the last error", async () => {
+    const { caller, requests } = fake(0.25, (n) => (n >= 2 ? `429 try later #${n}` : undefined));
+    const run = runCases({ config, cases: mkCases(3), repeats: 3, maxUsd: 10 }, deps(caller));
+    await expect(run).rejects.toThrow(
+      /3 calls failed in a row \(last error: 429 try later #4\): likely rate limiting or an outage\. Re-run later\./,
+    );
+    await expect(run).rejects.toBeInstanceOf(RunnerError);
+    expect(requests).toHaveLength(4);
+  });
+
+  it("does not abort on 2 failures then a success, and the streak resets", async () => {
+    // Failures at calls 2, 3, 5 and 6: four in all, but never three in a row.
+    const failing = new Set([2, 3, 5, 6]);
+    const { caller, requests } = fake(0.25, (n) => (failing.has(n) ? `fail ${n}` : undefined));
+    const rec = await runCases({ config, cases: mkCases(3), repeats: 3, maxUsd: 100 }, deps(caller));
+    expect(requests).toHaveLength(9);
+    expect(rec.results.filter((r) => r.error !== undefined)).toHaveLength(4);
+    expect(rec.stoppedEarly).toBe(false);
   });
 });
 
