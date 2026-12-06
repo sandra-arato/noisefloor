@@ -77,14 +77,42 @@ describe("casesId", () => {
     expect(casesId(two)).toBe(casesId(one));
   });
 
-  it("changes when any case changes", () => {
+  it("changes when an id, input or expected changes, or a case is added or removed", () => {
     const ids = new Set([
       casesId([a, b]),
+      casesId([{ ...a, id: "z" }, b]),
       casesId([{ ...a, input: "What is 3+3?" }, b]),
       casesId([{ ...a, expected: "5" }, b]),
-      casesId([{ ...a, tags: ["math", "easy"] }, b]),
       casesId([a]),
+      casesId([a, b, { id: "c", input: "More" }]),
     ]);
-    expect(ids.size).toBe(5);
+    expect(ids.size).toBe(6);
+  });
+
+  it("changes when expected is added to or removed from a case", () => {
+    expect(casesId([b])).not.toBe(casesId([{ ...b, expected: "hi" }]));
+    expect(casesId([a])).not.toBe(casesId([{ id: a.id, input: a.input }]));
+  });
+
+  it("ignores tags: adding, removing, changing and reordering them keep the ID", () => {
+    const base = casesId([a, b]);
+    expect(casesId([{ ...a, tags: ["math", "easy"] }, b])).toBe(base);
+    expect(casesId([{ ...a, tags: ["easy", "math"] }, b])).toBe(base);
+    expect(casesId([{ ...a, tags: [] }, b])).toBe(base);
+    expect(casesId([{ id: a.id, input: a.input, expected: a.expected }, { ...b, tags: ["greeting"] }])).toBe(base);
+  });
+
+  it("keeps the ID it had before tags were excluded for cases without tags (golden)", () => {
+    // Computed with the casesId from main at 5f28047, before this change, for this exact set.
+    const untagged = [
+      { id: "a", input: "What is 2+2?", expected: "4" },
+      { id: "b", input: "Say hi" },
+    ];
+    expect(casesId(untagged)).toBe("cases_26ad67b177d7");
+    expect(casesId([...untagged].reverse())).toBe("cases_26ad67b177d7");
+  });
+
+  it("leaves tags on parsed cases unchanged", () => {
+    expect(parseCases(line(a))[0]?.tags).toEqual(["math"]);
   });
 });

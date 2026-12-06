@@ -18,3 +18,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Runner core: `runCases` calls the model once per case per repeat through AI Gateway, scores with `exactMatch`, enforces the required `maxUsd` cap and returns a validated run record.
 - Runner: a call's cost now comes from the config's `pricing` when set, else from the gateway. With neither, the run does not start and throws `PricingNeededError`, asking for per-token prices. Run results now record `inputTokens` and `outputTokens`, and the record notes its `costSource`.
 - CLI: `noisefloor baseline` and `noisefloor compare` run the cases, write run records and print the verdict, noise band and next step (`--json` for agents).
+- Formats: `casesId` no longer includes `tags`, so retagging a case keeps the ID. Cases IDs for sets with tags change once with this release; sets without tags keep theirs.
+- Ledger: append-only `ledger.jsonl` of decisions (`recordDecision`, `getHistory`); overriding the recommended next step requires a note.
