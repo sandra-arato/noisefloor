@@ -73,12 +73,19 @@ export function parseCases(text: string): Case[] {
 
 /**
  * Stable ID for a set of cases: `cases_` + first 12 hex chars of sha256 over the canonical
- * JSON of the cases, sorted by id. File order does not change it; any change to an id,
- * input, expected or tags does.
+ * JSON of each case's `id`, `input` and `expected`, sorted by id.
+ *
+ * What counts is what is measured: which inputs the model sees and which answers it is
+ * scored against. So changing an id, input or expected, or adding or removing a case,
+ * changes the ID. File order does not. `tags` are labels for people and filtering and are
+ * left out, so retagging a case keeps the ID and baselines stay comparable. A case with no
+ * `expected` hashes with the key absent (not `null`), so sets without tags keep the ID
+ * they had before tags were excluded.
  */
 export function casesId(cases: readonly Case[]): string {
-  const sorted = [...cases].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return `cases_${shortHash(sorted)}`;
+  const counted = cases.map(({ id, input, expected }) => (expected === undefined ? { id, input } : { id, input, expected }));
+  counted.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return `cases_${shortHash(counted)}`;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
