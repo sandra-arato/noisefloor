@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { defaultDeps, runCommand, type Command, type Deps } from "./commands.js";
 import { readVersion } from "./version.js";
 
 export interface Io {
@@ -9,14 +10,30 @@ export interface Io {
 const HELP = `noisefloor - did your change really help, or is it just noise?
 
 Usage:
-  noisefloor [options]
+  noisefloor <command> [options]
+
+Commands:
+  baseline   Run the current config and save it as the baseline
+  compare    Run a candidate config against a baseline and give a verdict and next step
+
+Both take --config <file> --cases <file> --repeats <n> --max-usd <usd> [--out <dir>] [--json].
+compare also takes --baseline <run.json>. Pre-release: see the README for examples.
 
 Options:
   -h, --help       Show this help
   -v, --version    Show the version
 `;
 
-export function main(argv: string[], io: Io): number {
+export async function main(argv: string[], io: Io, deps: Partial<Deps> = {}): Promise<number> {
+  const [command, ...rest] = argv;
+  if (command === "baseline" || command === "compare") {
+    if (rest.includes("--help") || rest.includes("-h")) {
+      io.out(HELP);
+      return 0;
+    }
+    return runCommand(command satisfies Command, rest, io, { ...defaultDeps(), ...deps });
+  }
+
   let parsed;
   try {
     parsed = parseArgs({
