@@ -30,7 +30,7 @@ Both take `--out <dir>` (default `.noisefloor`, records go to `<dir>/runs/<runId
 ```json
 {
   "schemaVersion": 1,
-  "model": "anthropic/claude-sonnet-5-5",
+  "model": "anthropic/claude-haiku-5.5",
   "system": "Answer with one word."
 }
 ```

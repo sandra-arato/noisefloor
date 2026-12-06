@@ -21,7 +21,7 @@ import {
   type Config,
   type RunRecord,
 } from "./formats/index.js";
-import { createVercelCaller, exactMatch, runCases } from "./runner/index.js";
+import { createVercelCaller, exactMatch, PricingNeededError, runCases } from "./runner/index.js";
 import { compare, summarize, type Summary } from "./stats.js";
 
 export type Command = "baseline" | "compare";
@@ -316,6 +316,15 @@ function noVerdict(command: Command, why: string, next: string, records: Record<
 
 function errorOutcome(e: unknown): Outcome {
   const message = e instanceof Error ? e.message : String(e);
+  if (e instanceof PricingNeededError) {
+    const next =
+      'Ask the user for the per-token prices (or look them up and confirm them with the user), add "pricing" to the config, then run the command again.';
+    return {
+      code: 1,
+      text: `noisefloor: ${message}\nNext: ${next}\n`,
+      json: { error: message, gateway: e.gateway, model: e.model, next: { action: "pricing_needed", text: next } },
+    };
+  }
   const usage = e instanceof UsageError;
   const next = usage
     ? "Fix the command line and run it again. Run 'noisefloor --help' for usage."

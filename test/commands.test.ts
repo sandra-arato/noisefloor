@@ -33,6 +33,8 @@ interface Fake {
   /** Throw on this 0-based call index (a failed call, not the first). */
   failOn?: number;
   noKey?: boolean;
+  /** Leave reportsCost off, like a caller whose gateway reports no price. */
+  noReportsCost?: boolean;
 }
 
 async function cli(argv: string[], fake: Fake = {}) {
@@ -46,13 +48,14 @@ async function cli(argv: string[], fake: Fake = {}) {
       if (fake.noKey) throw new Error("No AI Gateway credentials found. Set AI_GATEWAY_API_KEY in your environment.");
       const script = fake.scripts?.[cfg.model] ?? [4, 4, 4];
       let i = 0;
-      return async () => {
+      const caller = async () => {
         const index = i++;
         calls++;
         if (index === fake.failOn) throw new Error("rate limited");
         const correct = (index % 4) < (script[Math.floor(index / 4)] ?? 0);
         return { text: correct ? "a" : "x", costUsd: COST, latencyMs: 5 };
       };
+      return fake.noReportsCost ? caller : Object.assign(caller, { reportsCost: true });
     },
   });
   return { code, out, err };
@@ -302,6 +305,21 @@ describe("noisefloor baseline and compare: stops before any call", () => {
     const r = await cli(["baseline", "--config", "nope.json", ...FLAGS]);
     expect(r.code).toBe(1);
     expect(r.err).toContain('Could not read the config "nope.json"');
+  });
+
+  it("asks for pricing, as JSON, when the caller reports no cost and the config has none", async () => {
+    await config("base.json", "test/base");
+    const r = await cli(["baseline", "--config", "base.json", ...FLAGS, "--json"], { noReportsCost: true });
+    expect(r.code).toBe(1);
+    expect(calls).toBe(0);
+    const body = JSON.parse(r.out) as { error: string; gateway: string; model: string; next: { action: string } };
+    expect(body).toMatchObject({ gateway: "vercel", model: "test/base", next: { action: "pricing_needed" } });
+    expect(body.error).toContain("Pricing needed");
+
+    const text = await cli(["baseline", "--config", "base.json", ...FLAGS], { noReportsCost: true });
+    expect(text.code).toBe(1);
+    expect(text.err).toContain(body.error);
+    expect(text.err).not.toMatch(/\n\s+at /);
   });
 
   it("reports missing credentials as a plain message", async () => {
