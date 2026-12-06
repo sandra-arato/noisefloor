@@ -48,7 +48,7 @@ export function createVercelCaller(
     );
   }
 
-  return async ({ model, system, input, params }) => {
+  const caller: ModelCaller = async ({ model, system, input, params }) => {
     const started = performance.now();
     let result: Awaited<ReturnType<VercelSdk["generateText"]>>;
     try {
@@ -83,6 +83,9 @@ export function createVercelCaller(
     }
     return response;
   };
+  // The gateway reports a cost for every call (or the call throws CostUnknownError).
+  caller.reportsCost = true;
+  return caller;
 }
 
 /** Message only: no cause, headers or request body, and no key value. */
