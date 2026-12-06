@@ -42,6 +42,17 @@ Both take `--out <dir>` (default `.noisefloor`, records go to `<dir>/runs/<runId
 {"id": "capital-au", "input": "Capital of Australia?", "expected": "Canberra"}
 ```
 
+## Gateways
+
+| Gateway | Status |
+| --- | --- |
+| Vercel AI Gateway | Supported (the default) |
+| OpenRouter | Next |
+| Google Vertex AI | Coming later, after v1 |
+| Amazon Bedrock | Coming later, after v1 |
+
+A config can already say `"gateway": "vertex"` or `"gateway": "bedrock"`, but the commands stop before any call and say the gateway isn't supported yet. These two gateways don't report what a call costs, so when they arrive their configs will need `pricing` (USD per million input and output tokens) for the `--max-usd` cap to work.
+
 ## Development
 
 Requires Node 22 or newer.
